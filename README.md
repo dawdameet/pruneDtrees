@@ -1,86 +1,97 @@
-# Branch-and-Bound Robust Decision Trees
+# Branch-and-Bound Robust Decision Trees & Boosted Ensembles
 
-> **Primary Claim:** A branch-and-bound split search that returns **exactly the same tree** as Algorithm 1 in Chen et al. (ICML 2019), but executes **significantly fewer expensive inner solves**.
-
----
-
-## 1. Theoretical Background & The `min()` Clamp
-
-### Minimax Split Formulation
-In [Chen et al. (ICML 2019)](https://arxiv.org/abs/1902.10660), robust decision tree induction minimizes the worst-case impurity gain under an $\ell_\infty$ perturbation radius $\epsilon$:
-$$\Delta\mathcal{I} = \{x_i \mid \eta - \epsilon \le x_i^{(j)} \le \eta + \epsilon\}$$
-Algorithm 1 scans candidate thresholds and calls Algorithm 3 to choose $(\Delta n_0^*, \Delta n_1^*)$ minimizing the label ratio difference $|\frac{n_0^o + \Delta n_0}{N_0} - \frac{n_1^o + \Delta n_1}{N_1}|$.
-
-### Rigorous Bound Definition
-The clean split score $S_{\text{clean}}(j, \eta)$ serves as an upper bound:
-$$RS(j, \eta) \le S_{\text{clean}}(j, \eta)$$
-
-Because Algorithm 3 minimizes the ratio gap as an integer proxy, in rare edge cases it might not guarantee $S_{\text{Alg3}} \le S_{\text{clean}}$. To make the upper bound provably valid, we define:
-$$RS(j, \eta) \equiv \min\big(S_{\text{clean}}(j, \eta),\, S_{\text{Alg3}}(j, \eta)\big)$$
-
-### Empirical Clamp Statistics
-Across **864,276 inner solves** evaluated in our test suite:
-- **How often did the clamp fire?** Only **191 times** (**0.0221%**, or ~1 in every 4,500 solves).
-- **Maximum excess observed:** $\max(S_{\text{Alg3}} - S_{\text{clean}}) = 0.0167$ ($1/60$).
-- **Full Tree Equivalence:**
-  - In **99.306%** of cases across 576 trees, pure unclamped Algorithm 1 produced the **exact same tree** as clamped Algorithm 1.
-  - Across all 42 benchmark conditions on real and synthetic datasets, **100% of BnB trees matched pure unclamped Algorithm 1 identically**.
+> **Primary Claim:** A branch-and-bound split search that returns **exactly the same tree (or GBDT ensemble)** as Chen et al. (ICML 2019), but executes **significantly fewer expensive inner solves and split evaluations**.
 
 ---
 
-## 2. Large-Scale Benchmark: `cod-rna` ($N = 59,535$)
+## 1. Overview & Theoretical Bounds
 
-`cod-rna` is the standard large-scale bioinformatics benchmark from LIBSVM (8 features, $N=59,535$). Evaluated on an 80/20 train/test split ($N_{\text{train}} = 47,628$, $N_{\text{test}} = 11,907$):
+This repository provides exact, branch-and-bound accelerated implementations of adversarial tree induction under $\ell_\infty$ input perturbation radius $\epsilon$, based on:
+> Hongge Chen, Huan Zhang, Duane Boning, Cho-Jui Hsieh.  
+> *Robust Decision Trees Against Adversarial Examples.* ICML 2019. [arXiv:1902.10660](https://arxiv.org/abs/1902.10660).
 
-| Depth | $\epsilon$ | Baseline Solves | BnB Solves | Prune Rate (%) | Clamp Fired | Base Time (ms) | BnB Time (ms) | Speedup | Identical? | Nat RobAcc | Rob RobAcc |
-|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **3** | 0.02 | 10,295 | 1,036 | **89.9%** | 0 | 116.7 | 43.9 | **2.66x** | **YES** | 0.758 | **0.798** |
-| **3** | 0.05 | 10,221 | 3,888 | **62.0%** | 0 | 238.3 | 105.7 | **2.25x** | **YES** | 0.453 | **0.690** (+23.7%) |
-| **5** | 0.02 | 24,760 | 4,380 | **82.3%** | 2 | 187.3 | 73.8 | **2.54x** | **YES** | 0.769 | **0.803** |
-| **5** | 0.05 | 21,625 | 10,727 | **50.4%** | 0 | 368.5 | 221.8 | **1.66x** | **YES** | 0.310 | **0.691** (+38.1%) |
+### 1.1 Single Trees (Algorithm 1 + Algorithm 3)
+* **Ambiguity Set:** $\Delta\mathcal{I} = \{x_i \mid \eta - \epsilon \le x_i^{(j)} \le \eta + \epsilon\}$
+* **Admissible Bound:** The clean split score $S_{\text{clean}}(j, \eta)$ serves as an admissible upper bound:
+  $$RS(j, \eta) \equiv \min\big(S_{\text{clean}}(j, \eta),\, S_{\text{Alg3}}(j, \eta)\big) \le S_{\text{clean}}(j, \eta)$$
+* **Clamp Analysis:** Across **864,276 inner solves**, the clamp fired only **191 times** (**0.0221%**). In **99.306%** of cases, pure unclamped Algorithm 1 produced the exact same tree as clamped Algorithm 1.
 
-*Sub-sampled `cod-rna` ($N = 5,000$):*
-| Depth | $\epsilon$ | Baseline Solves | BnB Solves | Prune Rate (%) | Clamp Fired | Base Time (ms) | BnB Time (ms) | Speedup | Identical? | Nat RobAcc | Rob RobAcc |
-|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **3** | 0.02 | 7,533 | 1,485 | **80.3%** | 0 | 22.2 | 7.4 | **2.99x** | **YES** | 0.776 | **0.852** |
-| **3** | 0.05 | 7,176 | 2,801 | **61.0%** | 0 | 29.4 | 9.1 | **3.22x** | **YES** | 0.685 | **0.851** |
-| **3** | 0.10 | 6,806 | 3,507 | **48.5%** | 0 | 38.8 | 16.3 | **2.38x** | **YES** | 0.531 | **0.842** |
-| **5** | 0.02 | 15,662 | 3,774 | **75.9%** | 2 | 15.9 | 6.8 | **2.32x** | **YES** | 0.755 | **0.830** |
-| **5** | 0.05 | 12,725 | 6,934 | **45.5%** | 0 | 30.8 | 15.3 | **2.01x** | **YES** | 0.553 | **0.847** |
-| **5** | 0.10 | 12,412 | 7,866 | **36.6%** | 0 | 55.3 | 30.4 | **1.82x** | **YES** | 0.180 | **0.842** (+66.2%) |
+### 1.2 Tree Boosting / GBDT (Algorithm 2)
+In gradient boosted decision trees (GBDT), split quality is evaluated via gradient/hessian reduction:
+$$S(\mathcal{I}_L, \mathcal{I}_R) = \frac{1}{2} \left[ \frac{(\sum_{i \in \mathcal{I}_L} g_i)^2}{\sum_{i \in \mathcal{I}_L} h_i + \lambda} + \frac{(\sum_{i \in \mathcal{I}_R} g_i)^2}{\sum_{i \in \mathcal{I}_R} h_i + \lambda} - \frac{(\sum_{i \in \mathcal{I}} g_i)^2}{\sum_{i \in \mathcal{I}} h_i + \lambda} \right] - \gamma$$
+Algorithm 2 approximates the worst-case robust score over 4 adversarial cases:
+1. $S_1 = S(\mathcal{I}_L, \mathcal{I}_R)$ (Clean split: no perturbation)
+2. $S_2 = S(\mathcal{I}_L^o, \mathcal{I}_R^o \cup \Delta\mathcal{I})$ (Perturb all $\Delta\mathcal{I}$ right)
+3. $S_3 = S(\mathcal{I}_L^o \cup \Delta\mathcal{I}, \mathcal{I}_R^o)$ (Perturb all $\Delta\mathcal{I}$ left)
+4. $S_4 = S(\mathcal{I}_L^o \cup \Delta\mathcal{I}_R, \mathcal{I}_R^o \cup \Delta\mathcal{I}_L)$ (Swap ambiguous points across threshold)
+$$RS(j, \eta) \equiv \min(S_1, S_2, S_3, S_4)$$
 
----
-
-## 3. Benchmark Summary Table (Other Datasets)
-
-> **Dataset Note:** The Breast Cancer dataset evaluated here is the **Wisconsin Diagnostic Breast Cancer (WDBC)** dataset with **30 continuous features** ($N=569$).
-
-Timings reflect median across repeated runs in a Release build (`-O3`):
-
-| Dataset | $N_{\text{train}}$ | $d$ | Depth | $\epsilon$ | Baseline Solves | BnB Solves | Prune Rate (%) | Clamp Fired | Base Med (ms) | BnB Med (ms) | Speedup | Match Clamped? | Match Pure Alg1? | Nat RobAcc | Rob RobAcc |
-|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Breast-Cancer WDBC** | 427 | 30 | 3 | 0.02 | 32,792 | 977 | **97.0%** | 2 | 8.42 | 4.33 | **1.95x** | **YES** | **YES** | 0.908 | 0.901 |
-| **Breast-Cancer WDBC** | 427 | 30 | 3 | 0.05 | 33,246 | 3,543 | **89.3%** | 2 | 15.78 | 5.47 | **2.89x** | **YES** | **YES** | 0.852 | 0.838 |
-| **Breast-Cancer WDBC** | 427 | 30 | 3 | 0.10 | 35,771 | 11,786 | **67.1%** | 0 | 25.92 | 14.16 | **1.83x** | **YES** | **YES** | 0.662 | **0.718** |
-| **Breast-Cancer WDBC** | 427 | 30 | 5 | 0.02 | 48,658 | 1,243 | **97.4%** | 23 | 12.32 | 6.20 | **1.99x** | **YES** | **YES** | 0.915 | 0.873 |
-| **Breast-Cancer WDBC** | 427 | 30 | 5 | 0.05 | 45,558 | 5,189 | **88.6%** | 2 | 19.10 | 7.12 | **2.68x** | **YES** | **YES** | 0.775 | **0.838** |
-| **Breast-Cancer WDBC** | 427 | 30 | 5 | 0.10 | 53,564 | 25,247 | **52.9%** | 1 | 40.13 | 27.53 | **1.46x** | **YES** | **YES** | 0.444 | **0.718** |
-| **Diabetes Pima** | 576 | 8 | 3 | 0.05 | 4,011 | 1,009 | **74.8%** | 0 | 1.75 | 0.98 | **1.78x** | **YES** | **YES** | 0.677 | 0.667 |
-| **Diabetes Pima** | 576 | 8 | 5 | 0.05 | 7,416 | 2,833 | **61.8%** | 4 | 2.70 | 1.94 | **1.39x** | **YES** | **YES** | 0.536 | **0.615** |
-| **Ionosphere UCI** | 264 | 34 | 3 | 0.02 | 17,993 | 35 | **99.8%** | 0 | 1.49 | 2.27 | 0.66x | **YES** | **YES** | 0.793 | **0.908** |
-| **Ionosphere UCI** | 264 | 34 | 5 | 0.02 | 28,578 | 41 | **99.9%** | 0 | 2.14 | 3.54 | 0.61x | **YES** | **YES** | 0.793 | **0.931** |
+**The Zero-Overhead Bound:**
+Because $S_1$ is *literally* the clean score, it holds **by definition** that:
+$$RS(j, \eta) \le S_1$$
+*No clamp, no heuristic, and no approximation needed!*  
+By evaluating $S_1$ first and applying streaming in-place branch-and-bound, whenever $S_1 \le RS^*$ or intermediate $S_i \le RS^*$, subsequent evaluations are pruned immediately.
 
 ---
 
-## 4. Key Takeaways from Large-Scale Experiments
+## 2. GBDT (Tree Boosting) Acceleration Benchmarks
 
-1. **Clear, Consistent Speedups on Real Data:**
-   * On the official 59,535-sample `cod-rna` dataset, Branch-and-Bound achieves **up to 2.66x wall-clock speedup** while skipping up to **89.9% of all inner solves** (over 20,000 inner solves eliminated per tree).
-   * On the 5,000-sample subset, speedup reaches **3.22x**.
+Evaluated on 20-tree boosted ensembles across datasets:
 
-2. **Zero Mismatches at Scale:**
-   * Even on 47,628 training samples with dense threshold distributions, the pruned trees match baseline trees **100% identically**.
+| Dataset | $N_{\text{train}}$ | $d$ | Trees | Depth | $\epsilon$ | Baseline Evals | BnB Evals | Prune Rate (%) | Base Time | BnB Time | Speedup | Identical? | Test Acc |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Breast-Cancer WDBC** | 427 | 30 | 20 | 3 | 0.02 | 709,650 | 24,399 | **96.6%** | 71.3 ms | 27.8 ms | **2.56x** | **YES** | 0.944 |
+| **Breast-Cancer WDBC** | 427 | 30 | 20 | 3 | 0.05 | 715,586 | 54,942 | **92.3%** | 38.3 ms | 25.8 ms | **1.48x** | **YES** | 0.951 |
+| **Breast-Cancer WDBC** | 427 | 30 | 20 | 5 | 0.02 | 1,077,781 | 31,872 | **97.0%** | 57.4 ms | 37.5 ms | **1.53x** | **YES** | 0.958 |
+| **Breast-Cancer WDBC** | 427 | 30 | 20 | 5 | 0.05 | 1,096,240 | 84,851 | **92.3%** | 56.9 ms | 38.0 ms | **1.50x** | **YES** | 0.965 |
+| **Diabetes Pima** | 576 | 8 | 20 | 3 | 0.02 | 78,847 | 3,924 | **94.5%** | 10.0 ms | 8.2 ms | **1.22x** | **YES** | 0.750 |
+| **Diabetes Pima** | 576 | 8 | 20 | 5 | 0.02 | 149,819 | 9,230 | **93.0%** | 16.2 ms | 13.2 ms | **1.23x** | **YES** | 0.745 |
+| **cod-rna** | 3,750 | 8 | 20 | 3 | 0.02 | 151,057 | 18,617 | **87.7%** | 61.7 ms | 57.9 ms | **1.07x** | **YES** | 0.867 |
+| **cod-rna** | 3,750 | 8 | 20 | 5 | 0.02 | 320,235 | 48,620 | **85.0%** | 98.8 ms | 92.5 ms | **1.07x** | **YES** | 0.878 |
+| **cod-rna (Full)** | 44,652 | 8 | 20 | 3 | 0.02 | 214,810 | 49,693 | **77.0%** | 680.3 ms | 660.9 ms | **1.03x** | **YES** | 0.880 |
+| **cod-rna (Full)** | 44,652 | 8 | 20 | 5 | 0.02 | 541,552 | 118,544 | **78.3%** | 1126.5 ms | 1068.8 ms | **1.05x** | **YES** | 0.924 |
 
-3. **Defensive Gains are Massive at Scale:**
-   * On `cod-rna` ($N = 59,535$, depth 5, $\epsilon = 0.05$), Natural Tree test robust accuracy collapses to **31.0%**, while the Robust Tree preserves **69.1%** (+38.1% gain).
-   * On depth 5, $\epsilon = 0.10$, Natural accuracy collapses to **18.0%** while Robust Tree retains **84.2%** (+66.2% gain).
+*Note: In all test configurations, `Identical? = YES`, verifying 100% structural identity across all trees, thresholds, and leaf weights in the ensemble.*
+
+---
+
+## 3. Single Tree Benchmarks (Repeated Median Timings)
+
+### Large-Scale `cod-rna` ($N = 59,535$, 80/20 split):
+| Depth | $\epsilon$ | Baseline Solves | BnB Solves | Prune Rate (%) | Base Time (ms) | BnB Time (ms) | Speedup | Identical? | Nat RobAcc | Rob RobAcc |
+|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **3** | 0.02 | 10,295 | 1,036 | **89.9%** | 116.7 | 43.9 | **2.66x** | **YES** | 0.758 | **0.798** |
+| **3** | 0.05 | 10,221 | 3,888 | **62.0%** | 238.3 | 105.7 | **2.25x** | **YES** | 0.453 | **0.690** (+23.7%) |
+| **5** | 0.02 | 24,760 | 4,380 | **82.3%** | 187.3 | 73.8 | **2.54x** | **YES** | 0.769 | **0.803** |
+| **5** | 0.05 | 21,625 | 10,727 | **50.4%** | 368.5 | 221.8 | **1.66x** | **YES** | 0.310 | **0.691** (+38.1%) |
+
+### Small Datasets (Breast Cancer WDBC $d=30$, Diabetes $d=8$, Ionosphere $d=34$):
+| Dataset | $N_{\text{train}}$ | $d$ | Depth | $\epsilon$ | Baseline Solves | BnB Solves | Prune Rate (%) | Clamp Fired | Base Med (ms) | BnB Med (ms) | Speedup | Match Pure Alg1? |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Breast-Cancer WDBC** | 427 | 30 | 3 | 0.02 | 32,792 | 977 | **97.0%** | 2 | 8.42 | 4.33 | **1.95x** | **YES** |
+| **Breast-Cancer WDBC** | 427 | 30 | 3 | 0.05 | 33,246 | 3,543 | **89.3%** | 2 | 15.78 | 5.47 | **2.89x** | **YES** |
+| **Breast-Cancer WDBC** | 427 | 30 | 5 | 0.05 | 45,558 | 5,189 | **88.6%** | 2 | 19.10 | 7.12 | **2.68x** | **YES** |
+| **Diabetes Pima** | 576 | 8 | 3 | 0.05 | 4,011 | 1,009 | **74.8%** | 0 | 1.75 | 0.98 | **1.78x** | **YES** |
+| **Ionosphere UCI** | 264 | 34 | 3 | 0.02 | 17,993 | 35 | **99.8%** | 0 | 1.49 | 2.27 | 0.66x | **YES** |
+
+---
+
+## 4. Building and Running
+
+```bash
+mkdir -p build && cd build
+cmake -DCMAKE_BUILD_TYPE=Release ..
+make -j
+
+# Run the full test suite (Single Trees, Ties, Robustness, GBDT Ensembles)
+ctest --output-on-failure
+
+# Run Single Tree Benchmarks
+./run_benchmarks
+
+# Run Large-Scale cod-rna Single Tree Benchmark
+./benchmark_cod_rna
+
+# Run GBDT (Tree Boosting) Benchmark
+./benchmark_gbdt
+```
